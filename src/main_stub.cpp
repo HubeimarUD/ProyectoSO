@@ -1,6 +1,4 @@
-#include "metrics.h"
-#include "pipeline.h"
-
+#include "coordinator.h"
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -40,53 +38,48 @@ int main(int argc, char* argv[]) {
         std::cerr << "-t debe estar entre 1 y 16\n";
         return 1;
     }
-    if (files.empty()) {
-        files.push_back("logs/access_test.log"); // por defecto, como el stub
+    if (files.empty()) files.push_back("logs/access_test.log");
+    if (static_cast<int>(files.size()) > logpulse::MAX_WORKERS) {
+        std::cerr << "Maximo " << logpulse::MAX_WORKERS << " archivos\n";
+        return 1;
     }
     if (mode != "lote") {
         std::cerr << "Modo '" << mode << "' aun no implementado (solo lote).\n";
         return 1;
     }
 
-    logpulse::MetricsCollector total;
-    double elapsed = 0.0;
-    uint64_t lines = 0;
-
-    // Por ahora, un archivo tras otro. Mas adelante (etapa 3) sera un proceso por archivo.
-    for (const auto& f : files) {
-        logpulse::PipelineResult res;
-        if (!logpulse::run_batch_pipeline(f, num_threads, res)) {
-            std::cerr << "No se pudo abrir " << f << "\n";
-            return 1;
-        }
-        total.merge_from(res.collector);
-        elapsed += res.elapsed_seconds;
-        lines += res.lines_read;
+    // Etapa 3: un proceso trabajador por archivo; las metricas llegan por memoria compartida.
+    logpulse::Coordinator coord;
+    if (!coord.start(files, num_threads)) {
+        std::cerr << "No se pudo iniciar los trabajadores\n";
+        return 1;
     }
+    bool completed = coord.run_until_done();
 
-    auto snap = total.snapshot(elapsed, 10);
+    logpulse::GlobalView g = coord.aggregate(10);
+
+    for (const auto& ev : coord.take_events()) std::cerr << ev << "\n";
+
+    if (!completed) std::cerr << "Interrumpido por senal; cerrando...\n";
 
     std::cout << "Hilos parseadores: " << num_threads
-              << " | Lineas leidas: " << lines << "\n";
-    std::cout << "Total peticiones: " << snap.total_requests
-              << " | Malformadas: " << snap.malformed_lines
-              << " | RPS: " << std::fixed << std::setprecision(1) << snap.requests_per_second
-              << " | Bytes: " << snap.total_bytes
-              << " | Tiempo: " << std::setprecision(3) << snap.elapsed_seconds << " s\n";
-    std::cout << "2xx=" << snap.status_2xx << " 3xx=" << snap.status_3xx
-              << " 4xx=" << snap.status_4xx << " 5xx=" << snap.status_5xx << "\n";
+              << " | Lineas leidas: " << g.lines_read << "\n";
+    std::cout << "Total peticiones: " << g.total_requests
+              << " | Malformadas: " << g.malformed_lines
+              << " | RPS: " << std::fixed << std::setprecision(1) << g.requests_per_second
+              << " | Bytes: " << g.total_bytes
+              << " | Tiempo: " << std::setprecision(3) << g.elapsed_seconds << " s\n";
+    std::cout << "2xx=" << g.status[0] << " 3xx=" << g.status[1]
+              << " 4xx=" << g.status[2] << " 5xx=" << g.status[3] << "\n";
 
     std::cout << "Top IPs:\n";
-    for (const auto& r : snap.top_ips)
-        std::cout << "  " << r.key << " -> " << r.count << "\n";
-
+    for (const auto& r : g.top_ips) std::cout << "  " << r.first << " -> " << r.second << "\n";
     std::cout << "Top URLs:\n";
-    for (const auto& r : snap.top_urls)
-        std::cout << "  " << r.key << " -> " << r.count << "\n";
-
+    for (const auto& r : g.top_urls) std::cout << "  " << r.first << " -> " << r.second << "\n";
     std::cout << "Top URLs lentas (promedio seg):\n";
-    for (const auto& s : snap.slowest_urls)
-        std::cout << "  " << s.url << " -> " << std::setprecision(4) << s.avg_time << "\n";
+    for (const auto& s : g.slowest_urls)
+        std::cout << "  " << s.first << " -> " << std::setprecision(4) << s.second << "\n";
 
-    return 0;
+    coord.shutdown();           // SIGTERM a vivos, waitpid, munmap, shm_unlink
+    return completed ? 0 : 130;
 }

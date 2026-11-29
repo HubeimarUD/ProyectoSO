@@ -1,6 +1,6 @@
 CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -Werror -pthread -Iinclude
-LDFLAGS = -pthread -lncurses
+LDFLAGS = -pthread -lncurses -lrt
 
 BIN_DIR = build
 LOG_DIR = logs
@@ -21,7 +21,7 @@ $(LOG_DIR):
 $(LOGGEN): src/loggen.cpp | $(BIN_DIR)
 	$(CXX) $(CXXFLAGS) $< -o $@
 
-$(LOGPULSE): src/main_stub.cpp src/pipeline.cpp src/parser.cpp src/metrics.cpp | $(BIN_DIR)
+$(LOGPULSE): src/main_stub.cpp src/coordinator.cpp src/pipeline.cpp src/parser.cpp src/metrics.cpp | $(BIN_DIR)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
 gen: $(LOGGEN) | $(LOG_DIR)
