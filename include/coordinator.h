@@ -13,7 +13,7 @@ extern volatile sig_atomic_t g_sigchld;
 extern volatile sig_atomic_t g_terminate;
 void install_signal_handlers();   // sigaction: SIGINT, SIGTERM, SIGCHLD
 
-// Vista consolidada de todos los trabajadores (lo que mostrara el panel).
+
 struct GlobalView {
     uint64_t lines_read = 0, total_requests = 0, malformed_lines = 0, total_bytes = 0;
     uint64_t status[5] = {0, 0, 0, 0, 0};
@@ -29,8 +29,7 @@ public:
     // Crea shm + semaforos + tuberia y lanza un proceso trabajador por archivo.
     bool start(const std::vector<std::string>& files, int parsers);
 
-    // Espera (sin espera activa) hasta que todos terminen o llegue SIGINT/SIGTERM.
-    // Devuelve false si fue interrumpido por senal.
+    // Espera (sin espera activa) hasta que todos terminen o llegue SIGINT/SIGTERM. devuelve false si fue interrumpido por senal.
     bool run_until_done();
 
     // Una iteracion del bucle de eventos: tuberia + SIGCHLD. Sirve tambien para el hilo de estado de la UI.
@@ -59,4 +58,4 @@ private:
     void note(const std::string& s) { events_.push_back(s); }
 };
 
-}  // namespace logpulse
+}  
