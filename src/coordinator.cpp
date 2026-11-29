@@ -51,9 +51,9 @@ void sem_wait_retry(sem_t* s) {
     while (sem_wait(s) == -1 && errno == EINTR) {}
 }
 
-}  // namespace
+}  
 
-// ---------------------------------------------------------------- coordinador
+//  coordinador
 
 bool Coordinator::start(const std::vector<std::string>& files, int parsers) {
     const int n = static_cast<int>(files.size());
@@ -107,7 +107,7 @@ bool Coordinator::start(const std::vector<std::string>& files, int parsers) {
     return true;
 }
 
-// ------------------------------------------------------------------ trabajador
+// trabajador
 
 void Coordinator::worker_main(int id, const std::string& file, int parsers) {
     // Heredamos los manejadores del padre: restaurarlos.
@@ -184,7 +184,7 @@ void Coordinator::worker_main(int id, const std::string& file, int parsers) {
     _exit(0);   // _exit: no ejecutar destructores ni atexit del padre duplicados
 }
 
-// ------------------------------------------------------------- eventos y senales
+// eventos y senales
 
 void Coordinator::drain_pipe() {
     if (pipe_r_ < 0) return;
@@ -236,8 +236,7 @@ void Coordinator::reap_children() {
 }
 
 void Coordinator::wait_events(int timeout_ms) {
-    // Bloqueamos las senales y las desbloqueamos atomicamente dentro de ppoll():
-    // asi no se pierde ningun SIGCHLD/SIGINT entre la comprobacion y la espera.
+    // Bloqueamos las senales y las desbloqueamos atomicamente dentro de ppoll(): asi no se pierde ningun SIGCHLD/SIGINT entre la comprobacion y la espera.
     sigset_t block, orig;
     sigemptyset(&block);
     sigaddset(&block, SIGCHLD);
@@ -281,14 +280,13 @@ std::vector<std::string> Coordinator::take_events() {
     return out;
 }
 
-// ---------------------------------------------------------------- lectura de shm
+// lectura de shm
 
 bool Coordinator::read_slot(int i, WorkerSlot& out) {
     if (!shm_ || i < 0 || i >= n_workers()) return false;
     WorkerSlot& s = shm_->w[i];
 
-    // sem_timedwait: si un trabajador muere con el semaforo tomado (kill -9),
-    // el coordinador no se queda bloqueado para siempre.
+    // sem_timedwait: si un trabajador muere con el semaforo tomado (kill -9), el coordinador no se queda bloqueado para siempre.
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_nsec += 100 * 1000000L;
@@ -354,7 +352,7 @@ GlobalView Coordinator::aggregate(std::size_t top_n) {
     return g;
 }
 
-// ---------------------------------------------------------------------- cierre
+// cierre
 
 void Coordinator::shutdown() {
     if (!shm_) return;
