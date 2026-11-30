@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <memory>
 #include <unordered_map>
 
 #include <fcntl.h>
@@ -55,7 +56,7 @@ void sem_wait_retry(sem_t* s) {
 
 //  coordinador
 
-bool Coordinator::start(const std::vector<std::string>& files, int parsers) {
+bool Coordinator::start(const std::vector<std::string>& files, int parsers, Source src) {
     const int n = static_cast<int>(files.size());
     if (n < 1 || n > MAX_WORKERS) return false;
 
@@ -96,7 +97,7 @@ bool Coordinator::start(const std::vector<std::string>& files, int parsers) {
         pid_t pid = fork();
         if (pid < 0) { std::perror("fork"); shutdown(); return false; }
         if (pid == 0) {
-            worker_main(i, files[static_cast<std::size_t>(i)], parsers);   // no retorna
+            worker_main(i, files[static_cast<std::size_t>(i)], parsers, src);   // no retorna
         }
         pids_[static_cast<std::size_t>(i)]  = pid;
         alive_[static_cast<std::size_t>(i)] = true;
@@ -109,15 +110,17 @@ bool Coordinator::start(const std::vector<std::string>& files, int parsers) {
 
 // trabajador
 
-void Coordinator::worker_main(int id, const std::string& file, int parsers) {
+void Coordinator::worker_main(int id, const std::string& file, int parsers, Source src) {
     // Heredamos los manejadores del padre: restaurarlos.
     struct sigaction sa;
     std::memset(&sa, 0, sizeof(sa));
     sigemptyset(&sa.sa_mask);
     sa.sa_handler = SIG_IGN;                  // Ctrl+C lo atiende el coordinador, no el hijo
     sigaction(SIGINT, &sa, nullptr);
-    sa.sa_handler = SIG_DFL;                  // SIGTERM: termina; el coordinador limpia la shm
+    g_terminate   = 0;
+    sa.sa_handler = on_term;                  // SIGTERM: el lector para, se unen los hilos y se publica lo ultimo
     sigaction(SIGTERM, &sa, nullptr);
+    sa.sa_handler = SIG_DFL;
     sigaction(SIGCHLD, &sa, nullptr);
     sigset_t none;
     sigemptyset(&none);
@@ -138,17 +141,33 @@ void Coordinator::worker_main(int id, const std::string& file, int parsers) {
 
     send(MSG_START, "inicio");
 
+    std::unique_ptr<LineSource> source;
+    switch (src) {
+        case Source::Mmap: source = std::make_unique<MmapSource>(file, &g_terminate); break;
+        case Source::Live: source = std::make_unique<LiveSource>(file, &g_terminate); break;
+        default:           source = std::make_unique<ReadSource>(file, &g_terminate); break;
+    }
+
+    // Cada segundo el hilo publicador del pipeline deja las metricas parciales en la shm.
     PipelineResult res;
-    if (!run_batch_pipeline(file, parsers, res)) {
+    auto publish = [this, id](const MetricsSnapshot& parcial, uint64_t lines) {
+        publish_slot(id, parcial, lines, W_RUNNING);
+    };
+    if (!run_pipeline(*source, parsers, res, publish)) {
         send(MSG_ERROR, "no se pudo abrir el archivo");
         _exit(1);
     }
 
-    MetricsSnapshot snap = res.collector.snapshot(res.elapsed_seconds, RANK_CAP);
+    publish_slot(id, res.collector.snapshot(res.elapsed_seconds, RANK_CAP), res.lines_read, W_DONE);
 
+    send(MSG_END, "fin");
+    _exit(0);   // _exit: no ejecutar destructores ni atexit del padre duplicados
+}
+
+void Coordinator::publish_slot(int id, const MetricsSnapshot& snap, uint64_t lines, int32_t state) {
     WorkerSlot& s = shm_->w[id];
     sem_wait_retry(&s.lock);
-    s.lines_read       = res.lines_read;
+    s.lines_read       = lines;
     s.total_requests   = snap.total_requests;
     s.malformed_lines  = snap.malformed_lines;
     s.total_bytes      = snap.total_bytes;
@@ -176,12 +195,9 @@ void Coordinator::worker_main(int id, const std::string& file, int parsers) {
         s.slowest[i].timed_hits = r.timed_count;
         s.slowest[i].avg_time   = r.avg_time;
     }
-    s.state = W_DONE;
+    s.state = state;
     ++s.version;
     sem_post(&s.lock);
-
-    send(MSG_END, "fin");
-    _exit(0);   // _exit: no ejecutar destructores ni atexit del padre duplicados
 }
 
 // eventos y senales
@@ -354,9 +370,7 @@ GlobalView Coordinator::aggregate(std::size_t top_n) {
 
 // cierre
 
-void Coordinator::shutdown() {
-    if (!shm_) return;
-
+void Coordinator::stop_workers() {
     for (std::size_t i = 0; i < pids_.size(); ++i)
         if (alive_[i]) kill(pids_[i], SIGTERM);
     for (std::size_t i = 0; i < pids_.size(); ++i) {
@@ -365,6 +379,13 @@ void Coordinator::shutdown() {
         while (waitpid(pids_[i], &st, 0) == -1 && errno == EINTR) {}
         alive_[i] = false;
     }
+    drain_pipe();
+}
+
+void Coordinator::shutdown() {
+    if (!shm_) return;
+
+    stop_workers();
 
     if (pipe_r_ >= 0) { close(pipe_r_); pipe_r_ = -1; }
     if (pipe_w_ >= 0) { close(pipe_w_); pipe_w_ = -1; }

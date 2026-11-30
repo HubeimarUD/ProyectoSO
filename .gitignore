@@ -2,3 +2,5 @@ build/
 logs/
 *.o
 *.out
+resultados/
+*.csv

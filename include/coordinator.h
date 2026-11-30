@@ -1,5 +1,7 @@
 #pragma once
 #include "ipc.h"
+#include "metrics.h"
+#include "reader.h"
 
 #include <csignal>
 #include <cstdint>
@@ -27,7 +29,8 @@ public:
     ~Coordinator() { shutdown(); }
 
     // Crea shm + semaforos + tuberia y lanza un proceso trabajador por archivo.
-    bool start(const std::vector<std::string>& files, int parsers);
+    // `src` dice como lee cada trabajador: read(), mmap() o modo vivo con inotify.
+    bool start(const std::vector<std::string>& files, int parsers, Source src = Source::Read);
 
     // Espera (sin espera activa) hasta que todos terminen o llegue SIGINT/SIGTERM. devuelve false si fue interrumpido por senal.
     bool run_until_done();
@@ -39,7 +42,9 @@ public:
     bool read_slot(int i, WorkerSlot& out);              // copia consistente de un slot
     GlobalView aggregate(std::size_t top_n = 10);
     std::vector<std::string> take_events();              // mensajes para el panel
+    bool all_finished() const;                           // ningun trabajador sigue en W_RUNNING
 
+    void stop_workers();                                 // SIGTERM a los vivos y waitpid; la shm sigue legible
     void shutdown();                                     // idempotente
 
 private:
@@ -51,10 +56,10 @@ private:
     std::vector<bool>        alive_;
     std::vector<std::string> events_;
 
-    void worker_main(int id, const std::string& file, int parsers);   // corre en el hijo
+    void worker_main(int id, const std::string& file, int parsers, Source src);   // corre en el hijo
+    void publish_slot(int id, const MetricsSnapshot& snap, uint64_t lines, int32_t state);
     void drain_pipe();
     void reap_children();
-    bool all_finished() const;
     void note(const std::string& s) { events_.push_back(s); }
 };
 
